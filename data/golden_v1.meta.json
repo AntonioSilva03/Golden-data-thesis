@@ -1,0 +1,30 @@
+{
+  "version": "golden_v1",
+  "seed": 20261114,
+  "cases": 300,
+  "categories": {
+    "novo": 12,
+    "uma_revisao": 20,
+    "so_good": 36,
+    "misto": 50,
+    "lapso": 30,
+    "muito_hard": 20,
+    "muito_easy": 20,
+    "mesmo_dia": 20,
+    "revisao_cedo": 20,
+    "revisao_tarde": 20,
+    "fronteira_estabilidade": 20,
+    "fronteira_nota": 20,
+    "variantes": 12
+  },
+  "fsrs_package": "6.3.2",
+  "fsrs_parameters": "21 pesos por defeito do py-fsrs, retenção desejada 0,9, sem fuzzing",
+  "level1": "estado de memória e data da próxima revisão calculados pelo FSRS sobre o histórico",
+  "level2": "decisão do orquestrador FsrsOrchestrator com limiares provisórios: {'min_stability_days': 10.0, 'variant_kind': 'C2', 'variant_ratings': (3, 4)}",
+  "decisions": {
+    "original/original": 154,
+    "variant/reuse": 53,
+    "variant/generate": 93
+  },
+  "note": "sem texto de questões; a verdade do nível 2 é a política provisória do próprio trabalho"
+}
