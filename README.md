@@ -21,6 +21,7 @@ results/
   raw/                   raw model answers, one file per model and prompt: <model>__<prompt level>.jsonl
   scores_*.csv           scores per model, prompt and category (first 300 / 150 / 100 / 50 cases, and all)
   baselines.csv          floors (fixed 3-day interval, always "original") and the oracle
+  history/               history ablation: raw answers (raw/) and scores (history_ablation*.csv), see below
 code/
   app/ scripts/          the code that generates the data, builds the prompts and scores the answers
 ```
@@ -78,7 +79,7 @@ The model must answer with one JSON object. An answer that is not valid JSON cou
 ## Results so far (single run per model, temperature 0 for local models)
 
 Share of due dates within 1 day of FSRS (level 1) and share of fully correct decisions (level 2). Local models are
-4-bit quantised and ran on all 300 cases. The hosted GPT agent ran on the first 50 cases (level 1) and the first 150 (level 2),
+4-bit quantised and ran on all 300 cases. The hosted GPT agent ran on the first 150 cases in all three prompts,
 so it must be compared with its own floor, not with the 300-case rows.
 
 | Model | Level 1, sch-m1 | Level 1, sch-m2 | Level 2, all fields |
@@ -90,8 +91,8 @@ so it must be compared with its own floor, not with the 300-case rows.
 | EuroLLM-9B | 24.3% | 21.0% | 17.7% |
 | AMALIA-9B | 11.0% (24% invalid) | 14.3% | 51.3% |
 | Gemma 3 12B | 6.0% | 5.3% | 59.3% |
-| Floor on the GPT subsets (50 cases / 150 cases) | 10.0% | 10.0% | 50.0% |
-| GPT 5.5 (hosted agent, 50 / 50 / 150 cases) | 36.0% | 20.0% | 100.0% |
+| Floor on the first 150 cases | 10.0% | 10.0% | 50.0% |
+| GPT 5.5 (hosted agent, first 150 cases) | 39.3% | 26.7% | 100.0% |
 
 Read these as a check that the method works, not as a ranking of models: one run each, no confidence intervals, prompts
 that a small change could reorder, and a ground truth that is a formula (level 1) and a provisional policy (level 2), not a
@@ -109,7 +110,7 @@ python -m scripts.make_golden --out ../regenerated
 
 # score raw answers
 python -m scripts.golden_eval --golden ../data/golden_v1.jsonl --raw "../results/raw/*.jsonl" --out scores.csv
-python -m scripts.golden_eval --golden ../data/golden_v1.jsonl --raw "../results/raw/*.jsonl" --first 50 --out scores_first50.csv
+python -m scripts.golden_eval --golden ../data/golden_v1.jsonl --raw "../results/raw/*.jsonl" --first 50 --out scores_first50.csv   # also --first 100, 150, 300
 ```
 
 To run **your own model**, build the prompt for each case and write one JSON line per case with the fields
@@ -131,12 +132,91 @@ with open(f"../results/raw/my-model__{level}.jsonl", "a", encoding="utf-8") as o
 
 Then run `golden_eval` as above.
 
+## History ablation
+
+A second experiment asks how much of the card's history a model needs. The scheduler and the 300 cases stay the same, and
+only what the prompt shows of the card changes (six conditions):
+
+| Condition | What the prompt shows of the card | Levels |
+|---|---|---|
+| `hfull` | the whole history, without the FSRS state (at level 1 this is the frozen `sch-m2`) | 1, 2 |
+| `h1`, `h3`, `h5` | only the last 1, 3 or 5 reviews and the current instant; the prompt says the earlier ones are not available | 1 |
+| `hstate` | the last review, the current instant and the FSRS memory state (stability, difficulty, retrievability), without the history | 1, 2 |
+| `hstate+full` | the whole history and the FSRS state (at level 2 this is the frozen `sch-d1`) | 1, 2 |
+
+At level 1 the starting point is `sch-m2`; at level 2 it is `sch-d1`. Build the prompt of a condition with
+`build_prompt(case, level, condition="h3")` (no `condition` gives the frozen prompt). When a window covers the whole history
+the prompt is identical to the frozen one, and `needs_request(case, level, condition)` is `False`: the existing answer in
+`results/raw/` is reused and the request is not repeated (258, 181 and 84 new requests in `h1`, `h3` and `h5`).
+
+Results so far: the six local models, all 300 cases, one run, temperature 0 (the hosted GPT on level 2 is still to be added).
+
+| | Ministral-3-14B | Qwen3.5-9B | Ministral-3-8B | Gemma 3 12B | EuroLLM-9B | AMALIA-9B |
+|---|---|---|---|---|---|---|
+| Level 1, within 1 day of FSRS: `h1` | 49.3% | 43.3% | 34.3% | 4.7% | 19.7% | 13.3% |
+| `h3` | 36.7% | 38.0% | 30.7% | 6.0% | 18.7% | 11.3% |
+| `h5` | 33.3% | 38.7% | 32.7% | 5.3% | 19.3% | 12.0% |
+| `hfull` (frozen `sch-m2`) | 34.3% | 37.7% | 35.7% | 5.3% | 21.0% | 14.3% |
+| `hstate` | 36.0% | 43.3% | 34.0% | 4.3% | 23.7% | 14.3% |
+| `hstate+full` | 28.7% | 43.3% | 35.3% | 6.0% | 30.0% | 13.7% |
+| Level 2, all fields correct: `hfull` (no state) | 71.0% | 52.0% | 62.0% | 51.3% | 17.7% | 51.3% |
+| `hstate` | 69.3% | 64.0% | 57.0% | 62.3% | 17.7% | 52.3% |
+| `hstate+full` (frozen `sch-d1`) | 70.0% | 55.3% | 59.0% | 59.3% | 17.7% | 51.3% |
+
+Floors on the same cases: 12.0% (level 1) and 51.3% (level 2). Files: `results/history/raw/<model>__<level>__<condition>.jsonl`
+(raw answers, one file per model, level and condition), `history_ablation.csv` (per model, level, condition and group of
+number of reviews: 0-1, 2-3, 4-5, 6+), `history_ablation_pairs.csv` (paired differences between conditions with a 95%
+bootstrap interval over the 300 cases), `history_ablation_bias.csv` (signed date error) and `history_ablation_categories.csv`
+(level 2 by case category). To score them, from the `code/` folder:
+
+```bash
+python -m scripts.history_ablation --golden ../data/golden_v1.jsonl --raw ../results/raw --history ../results/history/raw --out ../results/history/history_ablation.csv
+```
+
+To run your own model, loop over the cases as in the previous section but call `build_prompt(case, level, condition=c)` and
+skip the cases where `needs_request(case, level, c)` is `False`; write the answers to
+`results/history/raw/my-model__<level>__<condition>.jsonl`. Caveats: six models, one run each and invented histories; the
+intervals only capture the sampling of the 300 cases, not a repeated run or a reworded prompt; the sentence that tells the
+model that earlier reviews are unavailable in the short windows is a design choice; per-category readings have 12 to 50 cases
+and are exploratory. Gemma 3 is below the level-1 floor in every condition (its dates are about 18 days too late) and AMALIA-9B is at it, so their level-1 rows measure almost nothing; at level 2, EuroLLM-9B answers `variant` to every case in every condition and AMALIA-9B almost always `original`. The effect of the FSRS state differs between models.
+
+## Generating more cases
+
+`golden_v1` is frozen (300 cases, seed 20261114) and cannot be extended: a different seed or a different size changes
+every case. To get more data, generate a **new, independent set** with its own name and seed. From the `code/` folder:
+
+```bash
+# a 600-case set: every category twice as large (about 30 seconds)
+python -m scripts.make_golden --out ../data --name golden_v2 --seed 20261201 --scale 2
+
+# or a second set of 300 cases, e.g. to check that results hold on cases the models have not seen
+python -m scripts.make_golden --out ../data --name golden_v1b --seed 20261202
+```
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--name` | `golden_v1` | name of the set; writes `<name>.jsonl` and `<name>.meta.json` |
+| `--seed` | `20261114` | random seed; the same seed, scale and code always give the same file |
+| `--scale` | `1` | multiplies the number of cases of every category (`300 x scale` cases) |
+| `--out` | `data/golden` | output folder |
+| `--force` | off | allow changing an existing file whose content would differ |
+
+The script refuses to overwrite an existing file with different content, so `golden_v1` cannot be changed by accident.
+Two things to keep in mind:
+
+- **Case ids restart at 1 in every set**, so the raw answers of each set must live in their own folder (for example
+  `results_v2/raw/`), and each set is scored on its own:
+  `python -m scripts.golden_eval --golden ../data/golden_v2.jsonl --raw "../results_v2/raw/*.jsonl" --out ../results_v2/scores.csv`.
+  Never mix answers from different sets in the same `<model>__<prompt>.jsonl` file.
+- **Cost grows with the number of cases**: every case is one request per prompt and per model, so a 600-case set needs
+  twice the time and the hosted-model requests of `golden_v1`. Results on different sets are not directly comparable.
+
 ## Limitations
 
 - The histories are synthetic random draws and cover one card at a time, not real learners.
 - Level 1 truth is the FSRS formula, which is itself a model of memory, not a measurement of it.
 - Level 2 truth is the provisional policy of the project, so it measures consistency with that policy only.
-- One run per model; no confidence intervals; the GPT results come from a different (smaller) sample than the local models.
+- One run per model; no confidence intervals in the main tables (the history ablation reports them for differences between conditions); the GPT results come from a different (smaller) sample than the local models.
 - The cases and the prompts are in Portuguese.
 
 ## TODO (authors)

@@ -15,6 +15,11 @@ Os dados golden não têm texto de questões. `question_text` existe para a simu
 texto da pergunta) e acrescenta o enunciado ao pedido; nunca é usado nos golden.
 
 O histórico mostra, além das datas, os dias desde a revisão anterior: a aritmética de datas não é o que se mede.
+
+Ablação do histórico (T1). Além dos três pedidos congelados, `build_prompt(..., condition=...)` monta variantes que mudam só
+quanto do histórico, e se o estado do FSRS, entra no pedido (ver HISTORY_CONDITIONS). Sem `condition` o pedido é o congelado,
+palavra por palavra (há um teste com o resumo SHA-256 dos 300 pedidos de cada nível). Quando a janela cobre o histórico todo o
+pedido é igual ao congelado, e por isso não se repete (ver `needs_request`).
 """
 
 import re
@@ -24,6 +29,26 @@ from app.scheduling.models import RATINGS
 
 PROMPT_VERSIONS = {"memory-goal": "sch-m1", "memory-fsrs": "sch-m2", "decision": "sch-d1"}
 LEVELS = tuple(PROMPT_VERSIONS)
+
+# Condições da ablação do histórico. Cada uma é um par (janela, estado): `janela` é o número das últimas revisões que se
+# mostram (None = todas, 0 = nenhuma, só a data e a nota da última), e `estado` diz se entra o estado de memória calculado
+# pelo FSRS (estabilidade, dificuldade e retrievability).
+HISTORY_CONDITIONS = {
+    "hfull": (None, False),        # histórico inteiro, sem estado: o pedido congelado dos níveis de memória
+    "h1": (1, False),              # só a última revisão
+    "h3": (3, False),              # as últimas 3
+    "h5": (5, False),              # as últimas 5
+    "hstate": (0, True),           # o estado do FSRS e a última revisão, sem o histórico
+    "hstate+full": (None, True),   # o estado do FSRS e o histórico inteiro: o pedido congelado do nível 2
+}
+# A condição que o pedido congelado de cada nível já é (não se repete: os ficheiros em bruto existentes).
+BASELINE_CONDITION = {"memory-goal": "hfull", "memory-fsrs": "hfull", "decision": "hstate+full"}
+# As outras condições que fazem sentido em cada nível.
+LEVEL_CONDITIONS = {
+    "memory-goal": ("h1", "h3", "h5", "hstate", "hstate+full"),
+    "memory-fsrs": ("h1", "h3", "h5", "hstate", "hstate+full"),
+    "decision": ("hstate", "hfull"),
+}
 
 _INTRO = (
     "És o agendador de revisões de um sistema de estudo com repetição espaçada. Cada cartão tem um histórico de "
@@ -84,17 +109,36 @@ def _days(delta_seconds: float) -> str:
     return f"{delta_seconds / 86400:.2f}"
 
 
-def _history(case: GoldenCase) -> str:
+def _history(case: GoldenCase, window: int | None = None) -> str:
+    """Histórico do cartão. `window` = quantas das últimas revisões se mostram (None = todas, 0 = só a última, resumida)."""
     if not case.reviews:
         return f"Histórico: nenhuma revisão (cartão novo).\nInstante atual: {_iso(case.now)}."
+    now_line = (f"Instante atual: {_iso(case.now)}, {_days((case.now - case.reviews[-1].at).total_seconds())} "
+                "dias depois da última revisão.")
+    if window == 0:
+        last = case.reviews[-1]
+        return f"Última revisão: {_iso(last.at)}, nota {last.rating} ({RATINGS[last.rating]}).\n" + now_line
+    shown = case.reviews if window is None or window >= len(case.reviews) else case.reviews[-window:]
     lines, previous = [], None
-    for number, review in enumerate(case.reviews, 1):
+    for number, review in enumerate(shown, 1):
         gap = "" if previous is None else f", {_days((review.at - previous).total_seconds())} dias depois da anterior"
         lines.append(f"{number}. {_iso(review.at)}, nota {review.rating} ({RATINGS[review.rating]}){gap}")
         previous = review.at
-    lines.append(f"Instante atual: {_iso(case.now)}, {_days((case.now - case.reviews[-1].at).total_seconds())} "
-                 "dias depois da última revisão.")
-    return "Histórico de revisões:\n" + "\n".join(lines)
+    lines.append(now_line)
+    if len(shown) == len(case.reviews):
+        header = "Histórico de revisões:"
+    else:  # o pedido diz que o histórico está cortado, para não fazer passar a primeira revisão mostrada pela primeira de todas
+        omitted = "só a última" if len(shown) == 1 else f"só as últimas {len(shown)}"
+        header = f"Histórico de revisões ({omitted}; as anteriores não estão disponíveis):"
+    return header + "\n" + "\n".join(lines)
+
+
+def _state_line(case: GoldenCase) -> str:
+    memory = case.memory
+    if memory["stability"] is None:
+        return "Estado de memória calculado pelo FSRS: sem estado (cartão novo)."
+    return (f"Estado de memória calculado pelo FSRS: estabilidade {memory['stability']:.2f} dias, dificuldade "
+            f"{memory['difficulty']:.2f}, retrievability {memory['retrievability']:.3f}.")
 
 
 def _question_block(question_text: str | None) -> str:
@@ -104,22 +148,35 @@ def _question_block(question_text: str | None) -> str:
             f"regras acima):\n{question_text.strip()}")
 
 
-def build_prompt(case: GoldenCase, level: str, question_text: str | None = None) -> str:
-    """Pedido ao agendador para um caso. `level` é uma das chaves de PROMPT_VERSIONS."""
+def _condition(level: str, condition: str | None) -> tuple[int | None, bool]:
+    baseline = BASELINE_CONDITION[level]
+    condition = baseline if condition is None else condition
+    if condition != baseline and condition not in LEVEL_CONDITIONS[level]:
+        raise ValueError(f"condição {condition!r} não existe no nível {level}")
+    return HISTORY_CONDITIONS[condition]
+
+
+def build_prompt(case: GoldenCase, level: str, question_text: str | None = None, *, condition: str | None = None) -> str:
+    """Pedido ao agendador para um caso. `level` é uma das chaves de PROMPT_VERSIONS.
+
+    Sem `condition` devolve o pedido congelado. Com `condition` (uma chave de HISTORY_CONDITIONS) devolve a variante da
+    ablação do histórico, em que só muda quanto histórico e se o estado do FSRS entram."""
     if level not in PROMPT_VERSIONS:
         raise ValueError(f"nível desconhecido: {level}")
-    history = _history(case)
+    window, with_state = _condition(level, condition)
+    history = _history(case, window) + ("\n" + _state_line(case) if with_state else "")
     if level == "decision":
-        memory = case.memory
-        state = ("Estado de memória calculado pelo FSRS: sem estado (cartão novo)." if memory["stability"] is None else
-                 f"Estado de memória calculado pelo FSRS: estabilidade {memory['stability']:.2f} dias, dificuldade "
-                 f"{memory['difficulty']:.2f}, retrievability {memory['retrievability']:.3f}.")
         variants = (f"Variantes aprovadas e disponíveis para este cartão: {case.variants_available}; "
                     f"já vistas pelo aluno: {case.variants_seen}.")
-        return _INTRO + "\n\n" + history + "\n" + state + "\n" + variants + _decision_rules() + _question_block(
-            question_text) + _DECISION_OUTPUT
+        return _INTRO + "\n\n" + history + "\n" + variants + _decision_rules() + _question_block(question_text) + _DECISION_OUTPUT
     description = _FSRS_DESCRIPTION if level == "memory-fsrs" else ""
     return _INTRO + description + _GOAL + "\n\n" + history + _question_block(question_text) + _MEMORY_OUTPUT
+
+
+def needs_request(case: GoldenCase, level: str, condition: str) -> bool:
+    """Se o pedido da condição é diferente do congelado. Se for igual (por exemplo, uma janela de 3 revisões num cartão com
+    2), a resposta do ficheiro em bruto existente serve e não se repete o pedido."""
+    return build_prompt(case, level, condition=condition) != build_prompt(case, level)
 
 
 # ---------------------------------------------------------------- leitura das respostas
