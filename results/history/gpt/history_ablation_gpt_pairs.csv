@@ -1,0 +1,4 @@
+config,level,a,b,n,diff_pp,ci95_low_pp,ci95_high_pp,only_a,only_b
+iaedu-gpt,decision,hfull,hstate+full,150,-6.666666666666667,-11.333333333333332,-3.3333333333333335,0,10
+iaedu-gpt,decision,hstate,hstate+full,150,0.0,0.0,0.0,0,0
+iaedu-gpt,decision,hstate,hfull,150,6.666666666666667,2.666666666666667,10.666666666666668,10,0

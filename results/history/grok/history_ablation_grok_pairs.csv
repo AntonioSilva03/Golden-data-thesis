@@ -1,0 +1,4 @@
+config,level,a,b,n,diff_pp,ci95_low_pp,ci95_high_pp,only_a,only_b
+xai-grok-4.3-low,decision,hfull,hstate+full,150,-10.0,-15.333333333333332,-5.333333333333334,0,15
+xai-grok-4.3-low,decision,hstate,hstate+full,150,0.0,0.0,0.0,0,0
+xai-grok-4.3-low,decision,hstate,hfull,150,10.0,5.333333333333334,15.333333333333332,15,0

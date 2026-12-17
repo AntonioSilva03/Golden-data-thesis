@@ -21,7 +21,8 @@ results/
   raw/                   raw model answers, one file per model and prompt: <model>__<prompt level>.jsonl
   scores_*.csv           scores per model, prompt and category (first 300 / 150 / 100 / 50 cases, and all)
   baselines.csv          floors (fixed 3-day interval, always "original") and the oracle
-  history/               history ablation: raw answers (raw/) and scores (history_ablation*.csv), see below
+  history/               history ablation of the local models: raw answers (raw/) and scores (history_ablation*.csv);
+                         the two hosted models have their own folders (gpt/ and grok/), see below
 code/
   app/ scripts/          the code that generates the data, builds the prompts and scores the answers
 ```
@@ -79,8 +80,8 @@ The model must answer with one JSON object. An answer that is not valid JSON cou
 ## Results so far (single run per model, temperature 0 for local models)
 
 Share of due dates within 1 day of FSRS (level 1) and share of fully correct decisions (level 2). Local models are
-4-bit quantised and ran on all 300 cases. The hosted GPT agent ran on the first 150 cases in all three prompts,
-so it must be compared with its own floor, not with the 300-case rows.
+4-bit quantised and ran on all 300 cases. The two hosted models, GPT 5.5 and Grok 4.3, ran on the first 150 cases in all
+three prompts, so they must be compared with the floor on those 150 cases, not with the 300-case rows.
 
 | Model | Level 1, sch-m1 | Level 1, sch-m2 | Level 2, all fields |
 |---|---|---|---|
@@ -93,12 +94,17 @@ so it must be compared with its own floor, not with the 300-case rows.
 | Gemma 3 12B | 6.0% | 5.3% | 59.3% |
 | Floor on the first 150 cases | 10.0% | 10.0% | 50.0% |
 | GPT 5.5 (hosted agent, first 150 cases) | 39.3% | 26.7% | 100.0% |
+| Grok 4.3 (xAI API, low reasoning effort, first 150 cases) | 31.3% | 25.3% | 100.0% |
 
 Read these as a check that the method works, not as a ranking of models: one run each, no confidence intervals, prompts
 that a small change could reorder, and a ground truth that is a formula (level 1) and a provisional policy (level 2), not a
 student's memory. The hosted GPT agent is a remote service whose model version, temperature and system prompt are not
 controlled by the authors; its answers were collected over several days and are not guaranteed to be reproducible. The
 files named `iaedu-gpt__*` are its raw answers.
+
+Grok 4.3 was called through the xAI API with reasoning effort `low`, temperature 0 and seed 42. It is also a remote
+service, so a repeated run is not guaranteed to give the same answers. The files named `xai-grok-4.3-low__*` are its raw
+answers.
 
 ## Reproduce
 
@@ -149,7 +155,7 @@ At level 1 the starting point is `sch-m2`; at level 2 it is `sch-d1`. Build the 
 the prompt is identical to the frozen one, and `needs_request(case, level, condition)` is `False`: the existing answer in
 `results/raw/` is reused and the request is not repeated (258, 181 and 84 new requests in `h1`, `h3` and `h5`).
 
-Results so far: the six local models, all 300 cases, one run, temperature 0 (the hosted GPT on level 2 is still to be added).
+Results of the six local models, all 300 cases, one run, temperature 0 (the two hosted models follow further down):
 
 | | Ministral-3-14B | Qwen3.5-9B | Ministral-3-8B | Gemma 3 12B | EuroLLM-9B | AMALIA-9B |
 |---|---|---|---|---|---|---|
@@ -171,6 +177,24 @@ bootstrap interval over the 300 cases), `history_ablation_bias.csv` (signed date
 
 ```bash
 python -m scripts.history_ablation --golden ../data/golden_v1.jsonl --raw ../results/raw --history ../results/history/raw --out ../results/history/history_ablation.csv
+```
+
+GPT 5.5 and Grok 4.3 ran level 2 only, on the first 150 cases, in the conditions `hfull` and `hstate` (`hstate+full` is their
+frozen `sch-d1` answer, already in `results/raw/`):
+
+| Level 2, all fields correct, first 150 cases | GPT 5.5 | Grok 4.3 |
+|---|---|---|
+| `hfull` (no state) | 93.3% | 90.0% |
+| `hstate` | 100.0% | 100.0% |
+| `hstate+full` (frozen `sch-d1`) | 100.0% | 100.0% |
+
+The floor on these 150 cases is 50.0%. Their answers and scores are in `results/history/gpt/` and `results/history/grok/`,
+apart from the local models, so that the command above still reproduces `history_ablation.csv` exactly. To score them, from
+the `code/` folder:
+
+```bash
+python -m scripts.history_ablation --golden ../data/golden_v1.jsonl --raw ../results/raw --history ../results/history/gpt/raw --first 150 --out ../results/history/gpt/history_ablation_gpt.csv
+python -m scripts.history_ablation --golden ../data/golden_v1.jsonl --raw ../results/raw --history ../results/history/grok/raw --first 150 --out ../results/history/grok/history_ablation_grok.csv
 ```
 
 To run your own model, loop over the cases as in the previous section but call `build_prompt(case, level, condition=c)` and
@@ -216,9 +240,5 @@ Two things to keep in mind:
 - The histories are synthetic random draws and cover one card at a time, not real learners.
 - Level 1 truth is the FSRS formula, which is itself a model of memory, not a measurement of it.
 - Level 2 truth is the provisional policy of the project, so it measures consistency with that policy only.
-- One run per model; no confidence intervals in the main tables (the history ablation reports them for differences between conditions); the GPT results come from a different (smaller) sample than the local models.
+- One run per model; no confidence intervals in the main tables (the history ablation reports them for differences between conditions); the GPT and Grok results come from a different (smaller) sample than the local models.
 - The cases and the prompts are in Portuguese.
-
-## TODO (authors)
-
-- Add a citation entry (`CITATION.cff`) and the dissertation reference when it is public.
